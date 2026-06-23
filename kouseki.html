@@ -1,0 +1,785 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>光跡 -KOUSEKI-</title>
+<style>
+  :root{
+    --bg:#05050a;
+    --line:#1c1c28;
+    --text:#eceef5;
+    --muted:#6c6c82;
+    --accent:#7dd3fc;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color: transparent;}
+  html,body{
+    margin:0; height:100%; width:100%;
+    background:var(--bg);
+    color:var(--text);
+    font-family: -apple-system, "Hiragino Sans", "Yu Gothic", "Helvetica Neue", Arial, sans-serif;
+    overflow:hidden;
+    user-select:none;
+  }
+  .page{
+    height:100vh; width:100vw;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:12px;
+    padding:16px;
+  }
+  h1{
+    flex:0 0 auto;
+    margin:0;
+    font-size:22px;
+    font-weight:700;
+    letter-spacing:0.32em;
+    color:var(--text);
+  }
+  h1 .sub{
+    display:block;
+    margin-top:4px;
+    font-size:10px;
+    letter-spacing:0.4em;
+    color:var(--muted);
+    font-weight:400;
+  }
+  .arena-wrap{
+    position:relative;
+    flex:1 1 auto;
+    width:100%;
+    max-width:1100px;
+    max-height:900px;
+    min-width:260px;
+    min-height:260px;
+    border:2px solid #9aa0ad;
+    box-shadow: 0 0 0 1px #000, 0 0 14px rgba(154,160,173,0.25), 0 30px 60px -20px rgba(0,0,0,0.6);
+    border-radius:4px;
+    overflow:hidden;
+    background:#000;
+    cursor:pointer;
+  }
+  canvas{
+    position:absolute;
+    top:0; left:0;
+    width:100%; height:100%;
+    display:block;
+  }
+  .layer-canvas{
+    transform-origin: 50% 50%;
+    will-change: transform, opacity;
+  }
+  .idle-badge{
+    position:absolute;
+    top:14px; left:50%;
+    transform:translateX(-50%);
+    padding:6px 16px;
+    background:rgba(0,0,0,0.55);
+    border:1px solid rgba(255,255,255,0.12);
+    border-radius:999px;
+    font-size:11px;
+    letter-spacing:0.06em;
+    color:var(--text);
+    pointer-events:none;
+    transition:opacity .2s ease;
+  }
+  .idle-badge.hidden{ opacity:0; }
+  .footer-row{
+    position:relative;
+    width:100%;
+    flex:0 0 auto;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+  }
+  .mute-btn{
+    position:absolute;
+    right:16px;
+    top:50%;
+    transform:translateY(-50%);
+    width:20px; height:20px;
+    display:flex; align-items:center; justify-content:center;
+    color:#9aa0ad;
+    cursor:pointer;
+  }
+  .mute-btn:hover{ color:#c2c6d1; }
+  .mute-btn svg{ width:18px; height:18px; display:block; }
+  .hint{
+    flex:0 0 auto;
+    font-size:11px;
+    letter-spacing:0.1em;
+    color:var(--muted);
+    margin:0;
+    text-align:center;
+    min-height:14px;
+  }
+  .key{
+    display:inline-block;
+    padding:1px 7px;
+    border:1px solid var(--line);
+    border-radius:3px;
+    color:var(--text);
+    font-family: ui-monospace, monospace;
+    font-size:10px;
+    margin:0 2px;
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>光跡<span class="sub">K O U S E K I &nbsp;·&nbsp; light trail</span></h1>
+
+  <div class="arena-wrap" id="arenaWrap">
+    <canvas id="trailCanvas" class="layer-canvas"></canvas>
+    <canvas id="ballCanvas" class="layer-canvas"></canvas>
+    <div class="idle-badge hidden" id="idleBadge">クリック または <span class="key">SPACE</span> でスタート</div>
+  </div>
+
+  <div class="footer-row">
+    <p class="hint" id="hint"></p>
+    <div class="mute-btn" id="muteBtn" title="音をオン/オフ">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M4 9v6h4l5 5V4L8 9H4z" fill="currentColor" stroke="none"/>
+        <path d="M16.5 8.5a5 5 0 0 1 0 7"/>
+        <path d="M19 6a8 8 0 0 1 0 12"/>
+      </svg>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  const trailCanvas = document.getElementById('trailCanvas');
+  const ballCanvas = document.getElementById('ballCanvas');
+  const wrap = document.getElementById('arenaWrap');
+  const idleBadge = document.getElementById('idleBadge');
+  const muteBtn = document.getElementById('muteBtn');
+  const hint = document.getElementById('hint');
+
+  const tctx = trailCanvas.getContext('2d');
+  const bctx = ballCanvas.getContext('2d');
+
+  // --- internal resolution follows the arena's actual rendered rectangle ---
+  let W = 640, H = 640;
+  function resizeCanvases(){
+    W = wrap.clientWidth;
+    H = wrap.clientHeight;
+    // render at a higher internal resolution than the screen needs (supersampling),
+    // so lines, curves, and glow look crisp and smooth even on standard displays
+    const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 2), 3);
+    trailCanvas.width = W * dpr;
+    trailCanvas.height = H * dpr;
+    ballCanvas.width = W * dpr;
+    ballCanvas.height = H * dpr;
+    tctx.setTransform(dpr,0,0,dpr,0,0);
+    bctx.setTransform(dpr,0,0,dpr,0,0);
+    [tctx, bctx].forEach(ctx => {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+    });
+  }
+  resizeCanvases();
+
+  const RADIUS = 7;
+  const LINE_W = 5;
+  const SPEED = 230;       // px / sec, gameplay speed
+  const IDLE_SPEED = 65;   // px / sec, slow idle drift
+  const ANGLE_CHOICES = [120, 240]; // randomly picked each run
+  const HOLD_MS = 1000;
+  const BLOB_BASE_R = 6;
+  const BLOB_MAX_R = 46;   // balloon-sized, not a full fill
+
+  // launch direction: pick one of 7 angles (0/30/60/90/120/150/180°) measured
+  // across the half-circle that faces away from whichever wall is nearest
+  function pickLaunchAngleRad(){
+    const distLeft = x, distRight = W - x, distTop = y, distBottom = H - y;
+    const minDist = Math.min(distLeft, distRight, distTop, distBottom);
+    let awayDeg;
+    if (minDist === distLeft) awayDeg = 0;        // nearest the left wall -> head right
+    else if (minDist === distRight) awayDeg = 180; // nearest the right wall -> head left
+    else if (minDist === distTop) awayDeg = 90;    // nearest the top wall -> head down
+    else awayDeg = -90;                            // nearest the bottom wall -> head up
+
+    const OFFSETS_DEG = [-90, -60, -30, 0, 30, 60, 90];
+    const offset = OFFSETS_DEG[Math.floor(Math.random() * OFFSETS_DEG.length)];
+    return (awayDeg + offset) * Math.PI / 180;
+  }
+
+  // ===================== audio: generated, no external files =====================
+  let audioCtx = null;
+  let masterBgmGain = null, masterSfxGain = null, bgmFilter = null;
+  let bgmRunning = false;
+  let muted = false;
+
+  const BGM_VOLUME = 0.3;
+  const SFX_VOLUME = 0.3;
+  const CHORD_DURATION = 6.2; // seconds, with slight overlap below
+  const PAD_CHORDS = [
+    [174.61, 220.00, 261.63, 329.63], // F maj7
+    [130.81, 164.81, 196.00, 246.94], // C maj7
+    [110.00, 130.81, 164.81, 196.00], // A min7
+    [196.00, 246.94, 293.66, 369.99], // G maj7
+  ];
+  // handpan-ish pentatonic scale (D minor pentatonic feel)
+  const PENTA_FREQS = [293.66, 349.23, 392.00, 440.00, 523.25, 587.33];
+
+  function ensureAudio(){
+    if (!audioCtx){
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+      masterBgmGain = audioCtx.createGain();
+      masterBgmGain.gain.value = muted ? 0 : BGM_VOLUME;
+      masterBgmGain.connect(audioCtx.destination);
+
+      masterSfxGain = audioCtx.createGain();
+      masterSfxGain.gain.value = muted ? 0 : SFX_VOLUME;
+      masterSfxGain.connect(audioCtx.destination);
+
+      bgmFilter = audioCtx.createBiquadFilter();
+      bgmFilter.type = 'lowpass';
+      bgmFilter.frequency.value = 1400;
+      bgmFilter.Q.value = 0.6;
+      bgmFilter.connect(masterBgmGain);
+
+      // slow LFO gently sweeping the filter, for a soft "floating" wobble
+      const lfo = audioCtx.createOscillator();
+      lfo.frequency.value = 0.06;
+      const lfoGain = audioCtx.createGain();
+      lfoGain.gain.value = 220;
+      lfo.connect(lfoGain);
+      lfoGain.connect(bgmFilter.frequency);
+      lfo.start();
+
+      startBgmLoop();
+    }
+    if (audioCtx.state === 'suspended'){ audioCtx.resume(); }
+  }
+
+  let cachedNoiseBuffer = null;
+  function getNoiseBuffer(){
+    if (cachedNoiseBuffer) return cachedNoiseBuffer;
+    const len = audioCtx.sampleRate;
+    const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++){ d[i] = Math.random() * 2 - 1; }
+    cachedNoiseBuffer = buf;
+    return buf;
+  }
+
+  // "じゅっ" — a short, quick sizzle, played when the ball vanishes at the wall
+  function playVanishSound(){
+    if (!audioCtx) return;
+    const now = audioCtx.currentTime;
+    const DUR = 0.13;
+
+    const osc = audioCtx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(900, now);
+    osc.frequency.exponentialRampToValueAtTime(150, now + DUR);
+    const g = audioCtx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(0.4, now + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + DUR);
+    osc.connect(g);
+    g.connect(masterSfxGain);
+    osc.start(now);
+    osc.stop(now + DUR + 0.02);
+
+    // a quick sizzly noise sweep for the "じゅっ" texture
+    const noise = audioCtx.createBufferSource();
+    noise.buffer = getNoiseBuffer();
+    const nf = audioCtx.createBiquadFilter();
+    nf.type = 'bandpass';
+    nf.frequency.setValueAtTime(3000, now);
+    nf.frequency.exponentialRampToValueAtTime(600, now + DUR);
+    nf.Q.value = 0.7;
+    const ng = audioCtx.createGain();
+    ng.gain.setValueAtTime(0.0001, now);
+    ng.gain.exponentialRampToValueAtTime(0.3, now + 0.01);
+    ng.gain.exponentialRampToValueAtTime(0.0001, now + DUR);
+    noise.connect(nf);
+    nf.connect(ng);
+    ng.connect(masterSfxGain);
+    noise.start(now);
+    noise.stop(now + DUR + 0.02);
+  }
+
+  // "フー" — a soft sustained pad tone (same character as the BGM) that swells
+  // in volume and brightness as the balloon inflates
+  let inflateOscs = [], inflateFilter = null, inflateGain = null;
+  function startInflateSound(){
+    if (!audioCtx) return;
+    const freqs = [196.00, 246.94, 293.66, 392.00]; // G3, B3, D4, G4 — soft chord
+    inflateFilter = audioCtx.createBiquadFilter();
+    inflateFilter.type = 'lowpass';
+    inflateFilter.frequency.value = 300;
+    inflateFilter.Q.value = 0.5;
+    inflateGain = audioCtx.createGain();
+    inflateGain.gain.value = 0.0001;
+    inflateFilter.connect(inflateGain);
+    inflateGain.connect(masterSfxGain);
+    inflateOscs = freqs.map((f, i) => {
+      const osc = audioCtx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.value = f;
+      osc.detune.value = (i - freqs.length / 2) * 4;
+      osc.connect(inflateFilter);
+      osc.start();
+      return osc;
+    });
+  }
+  function updateInflateSound(p){
+    if (!inflateGain) return;
+    const now = audioCtx.currentTime;
+    inflateFilter.frequency.setValueAtTime(300 + p * 1600, now);
+    inflateGain.gain.setValueAtTime(0.04 + p * 0.18, now);
+  }
+  function stopInflateSound(fadeOut){
+    if (!inflateOscs.length) return;
+    const oscs = inflateOscs, g = inflateGain;
+    inflateOscs = []; inflateFilter = null; inflateGain = null;
+    const now = audioCtx.currentTime;
+    if (fadeOut){
+      g.gain.cancelScheduledValues(now);
+      g.gain.setValueAtTime(g.gain.value, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
+      setTimeout(() => { oscs.forEach(o => { try { o.stop(); } catch(e){} }); }, 180);
+    } else {
+      oscs.forEach(o => { try { o.stop(); } catch(e){} });
+    }
+  }
+
+  // "ポン" — short pop sound when the balloon bursts
+  function playPopSound(){
+    if (!audioCtx) return;
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(180, now);
+    osc.frequency.exponentialRampToValueAtTime(520, now + 0.05);
+    osc.frequency.exponentialRampToValueAtTime(140, now + 0.18);
+    const g = audioCtx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(0.6, now + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+    osc.connect(g);
+    g.connect(masterSfxGain);
+    osc.start(now);
+    osc.stop(now + 0.25);
+
+    const noise = audioCtx.createBufferSource();
+    noise.buffer = getNoiseBuffer();
+    const nf = audioCtx.createBiquadFilter();
+    nf.type = 'highpass';
+    nf.frequency.value = 1500;
+    const ng = audioCtx.createGain();
+    ng.gain.setValueAtTime(0.25, now);
+    ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.05);
+    noise.connect(nf);
+    nf.connect(ng);
+    ng.connect(masterSfxGain);
+    noise.start(now);
+    noise.stop(now + 0.06);
+  }
+
+  function playPad(freqs, duration){
+    const now = audioCtx.currentTime;
+    const attack = 1.5, release = 1.8;
+    freqs.forEach((f, i) => {
+      const osc = audioCtx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.value = f;
+      osc.detune.value = (i - freqs.length / 2) * 5; // gentle chorus-y warmth
+
+      const noteGain = audioCtx.createGain();
+      const peak = 0.5 / freqs.length;
+      noteGain.gain.setValueAtTime(0.0001, now);
+      noteGain.gain.exponentialRampToValueAtTime(peak, now + attack);
+      noteGain.gain.setValueAtTime(peak, Math.max(now + attack, now + duration - release));
+      noteGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+      osc.connect(noteGain);
+      noteGain.connect(bgmFilter);
+      osc.start(now);
+      osc.stop(now + duration + 0.05);
+    });
+  }
+
+  let chordIndex = 0;
+  let bgmTimeoutId = null;
+  function scheduleNextChord(){
+    playPad(PAD_CHORDS[chordIndex % PAD_CHORDS.length], CHORD_DURATION);
+    chordIndex++;
+    bgmTimeoutId = setTimeout(scheduleNextChord, (CHORD_DURATION - 1.2) * 1000);
+  }
+  function startBgmLoop(){
+    if (bgmRunning) return;
+    bgmRunning = true;
+    chordIndex = 0;
+    scheduleNextChord();
+  }
+
+  // a soft, slightly metallic plucked tone — used whenever the ball turns
+  function playHandpan(){
+    if (!audioCtx) return;
+    const now = audioCtx.currentTime;
+    const freq = PENTA_FREQS[Math.floor(Math.random() * PENTA_FREQS.length)];
+    const partials = [
+      { mult: 1.00, gain: 0.50, decay: 2.8 },
+      { mult: 2.00, gain: 0.22, decay: 1.8 },
+      { mult: 2.76, gain: 0.12, decay: 1.2 }, // slightly inharmonic shimmer
+      { mult: 3.93, gain: 0.06, decay: 0.7 },
+    ];
+    const noteFilter = audioCtx.createBiquadFilter();
+    noteFilter.type = 'lowpass';
+    noteFilter.frequency.setValueAtTime(5200, now);
+    noteFilter.frequency.exponentialRampToValueAtTime(1100, now + 2.6);
+    noteFilter.connect(masterSfxGain);
+
+    partials.forEach(p => {
+      const osc = audioCtx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.value = freq * p.mult;
+      const g = audioCtx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.exponentialRampToValueAtTime(p.gain, now + 0.008); // fast strike attack
+      g.gain.exponentialRampToValueAtTime(0.0001, now + p.decay);
+      osc.connect(g);
+      g.connect(noteFilter);
+      osc.start(now);
+      osc.stop(now + p.decay + 0.05);
+    });
+
+    // a touch of "ぽちゃん" — a quick watery droplet dip layered on top
+    const drop = audioCtx.createOscillator();
+    drop.type = 'sine';
+    drop.frequency.setValueAtTime(1900, now);
+    drop.frequency.exponentialRampToValueAtTime(280, now + 0.12);
+    const dropGain = audioCtx.createGain();
+    dropGain.gain.setValueAtTime(0.0001, now);
+    dropGain.gain.exponentialRampToValueAtTime(0.16, now + 0.006);
+    dropGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+    drop.connect(dropGain);
+    dropGain.connect(noteFilter);
+    drop.start(now);
+    drop.stop(now + 0.18);
+
+    // 重低音の「どぅん」— a deep sub-bass thump for weight and impact
+    const bass = audioCtx.createOscillator();
+    bass.type = 'sine';
+    bass.frequency.setValueAtTime(110, now);
+    bass.frequency.exponentialRampToValueAtTime(40, now + 0.18);
+    const bassGain = audioCtx.createGain();
+    bassGain.gain.setValueAtTime(0.0001, now);
+    bassGain.gain.exponentialRampToValueAtTime(0.55, now + 0.01);
+    bassGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.4);
+    bass.connect(bassGain);
+    bassGain.connect(masterSfxGain);
+    bass.start(now);
+    bass.stop(now + 0.42);
+  }
+
+  const ICON_UNMUTED = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 5V4L8 9H4z" fill="currentColor" stroke="none"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8 8 0 0 1 0 12"/></svg>';
+  const ICON_MUTED = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 5V4L8 9H4z" fill="currentColor" stroke="none"/><line x1="16" y1="9" x2="22" y2="15"/><line x1="22" y1="9" x2="16" y2="15"/></svg>';
+
+  function toggleMute(){
+    muted = !muted;
+    if (masterBgmGain) masterBgmGain.gain.value = muted ? 0 : BGM_VOLUME;
+    if (masterSfxGain) masterSfxGain.gain.value = muted ? 0 : SFX_VOLUME;
+    muteBtn.innerHTML = muted ? ICON_MUTED : ICON_UNMUTED;
+  }
+  muteBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    ensureAudio();
+    toggleMute();
+  });
+  // ===================================================================================
+
+  function hintPlay(deg){
+    return '<span class="key">SPACE</span> で進行方向を' + deg + '°回転 — 壁にぶつかるまで光跡を描き続けろ';
+  }
+  const HINT_OVER = 'ぶつかった地点で停止中 — 今がスクリーンショットのチャンス。<span class="key">SPACE</span> を長押し、またはクリックでスタート画面へ';
+
+  let state = 'idle'; // idle | playing | over
+  let x = W/2, y = H/2, angle = Math.random() * Math.PI * 2;
+  let hue = Math.random() * 360;
+  let lastT = null;
+  let idleLastT = null;
+  let turnRad = (120 * Math.PI) / 180;
+  let points = []; // recorded path of the current run (kept for potential future use)
+
+  let fadeRAFId = null;
+  let holdRAFId = null;
+  let holdStart = null;
+
+  function cancelFade(){
+    if (fadeRAFId){ cancelAnimationFrame(fadeRAFId); fadeRAFId = null; }
+  }
+  function cancelHoldLoop(){
+    if (holdRAFId){ cancelAnimationFrame(holdRAFId); holdRAFId = null; }
+    holdStart = null;
+  }
+
+  function drawBall(alpha = 1, scale = 1){
+    bctx.clearRect(0,0,W,H);
+    bctx.save();
+    bctx.globalAlpha = alpha;
+    bctx.shadowColor = 'rgba(255,255,255,0.9)';
+    bctx.shadowBlur = 12 * scale;
+    bctx.fillStyle = '#ffffff';
+    bctx.beginPath();
+    bctx.arc(x, y, RADIUS * scale, 0, Math.PI*2);
+    bctx.fill();
+    bctx.restore();
+  }
+
+  // ---------- idle: ball drifts gently and randomly until the player starts ----------
+  function idleLoop(t){
+    if (state !== 'idle') return;
+    if (idleLastT === null) idleLastT = t;
+    let dt = (t - idleLastT) / 1000;
+    dt = Math.min(dt, 0.05);
+    idleLastT = t;
+
+    angle += (Math.random() - 0.5) * 1.6 * dt; // gentle wandering turn
+
+    let nx = x + Math.cos(angle) * IDLE_SPEED * dt;
+    let ny = y + Math.sin(angle) * IDLE_SPEED * dt;
+
+    if (nx - RADIUS < 0 || nx + RADIUS > W){
+      angle = Math.PI - angle;
+      nx = Math.max(RADIUS, Math.min(W - RADIUS, nx));
+      playHandpan();
+    }
+    if (ny - RADIUS < 0 || ny + RADIUS > H){
+      angle = -angle;
+      ny = Math.max(RADIUS, Math.min(H - RADIUS, ny));
+      playHandpan();
+    }
+
+    x = nx; y = ny;
+    drawBall();
+    requestAnimationFrame(idleLoop);
+  }
+
+  function enterIdle(){
+    state = 'idle';
+    idleLastT = null;
+    hint.innerHTML = '';
+    idleBadge.classList.remove('hidden');
+    tctx.clearRect(0,0,W,H);
+    points = [];
+    requestAnimationFrame(idleLoop);
+  }
+
+  // ---------- starting a run ----------
+  function startGame(){
+    cancelFade();
+    cancelHoldLoop();
+    state = 'playing';
+    idleBadge.classList.add('hidden');
+    const deg = ANGLE_CHOICES[Math.floor(Math.random() * ANGLE_CHOICES.length)];
+    turnRad = deg * Math.PI / 180;
+    angle = pickLaunchAngleRad();
+    hue = Math.random() * 360;
+    lastT = null;
+    tctx.clearRect(0,0,W,H);
+    bctx.clearRect(0,0,W,H);
+    points = [{ x, y, hue }];
+    hint.innerHTML = hintPlay(deg);
+    requestAnimationFrame(loop);
+  }
+
+  function endGame(){
+    state = 'over';
+    hint.innerHTML = HINT_OVER;
+    playVanishSound();
+    fadeOutBall();
+  }
+
+  function turn(){
+    if (state !== 'playing') return;
+    angle += turnRad;
+    playHandpan();
+  }
+
+  function fadeOutBall(){
+    cancelFade();
+    const FADE_MS = 700;
+    const startT = performance.now();
+    function step(t){
+      const p = Math.min((t - startT) / FADE_MS, 1);
+      drawBall(1 - p, 1 + p * 0.9);
+      if (p < 1){
+        fadeRAFId = requestAnimationFrame(step);
+      } else {
+        bctx.clearRect(0,0,W,H);
+        fadeRAFId = null;
+      }
+    }
+    fadeRAFId = requestAnimationFrame(step);
+  }
+
+  // holding space on the "over" screen: a colorful blob inflates right where
+  // the ball came to rest, like a balloon — then it pops and we go to idle
+  function drawHoldBlob(p){
+    bctx.clearRect(0,0,W,H);
+    const r = BLOB_BASE_R + (p * p) * (BLOB_MAX_R - BLOB_BASE_R);
+    const hue2 = (p * 360) % 360;
+    bctx.save();
+    bctx.fillStyle = `hsl(${hue2}, 90%, 60%)`;
+    bctx.shadowColor = `hsl(${hue2}, 90%, 65%)`;
+    bctx.shadowBlur = 18;
+    bctx.beginPath();
+    bctx.arc(x, y, r, 0, Math.PI * 2);
+    bctx.fill();
+    bctx.restore();
+  }
+
+  function startHold(){
+    if (holdStart !== null) return;
+    holdStart = performance.now();
+    startInflateSound();
+    function step(t){
+      if (holdStart === null) return; // released early
+      const p = Math.min((t - holdStart) / HOLD_MS, 1);
+      drawHoldBlob(p);
+      updateInflateSound(p);
+      if (p >= 1){
+        holdRAFId = null;
+        holdStart = null;
+        stopInflateSound(false);
+        playPopSound();
+        triggerBurst();
+        return;
+      }
+      holdRAFId = requestAnimationFrame(step);
+    }
+    holdRAFId = requestAnimationFrame(step);
+  }
+
+  function cancelHold(){
+    const wasHolding = holdStart !== null;
+    cancelHoldLoop();
+    if (wasHolding){
+      bctx.clearRect(0,0,W,H); // the balloon deflates away if released early
+      stopInflateSound(true);
+    }
+  }
+
+  function triggerBurst(){
+    const BURST_MS = 350;
+    [trailCanvas, ballCanvas].forEach(cv => {
+      cv.style.transition = `transform ${BURST_MS}ms ease-out, opacity ${BURST_MS}ms ease-out`;
+    });
+    requestAnimationFrame(() => {
+      [trailCanvas, ballCanvas].forEach(cv => {
+        cv.style.transform = 'scale(1.18)';
+        cv.style.opacity = '0';
+      });
+    });
+    setTimeout(() => {
+      [trailCanvas, ballCanvas].forEach(cv => {
+        cv.style.transition = '';
+        cv.style.transform = 'scale(1)';
+        cv.style.opacity = '1';
+      });
+      tctx.clearRect(0,0,W,H);
+      bctx.clearRect(0,0,W,H);
+      points = [];
+      enterIdle();
+    }, BURST_MS + 30);
+  }
+
+  // ---------- main gameplay loop ----------
+  function loop(t){
+    if (state !== 'playing') return;
+    if (lastT === null){ lastT = t; }
+    let dt = (t - lastT) / 1000;
+    dt = Math.min(dt, 0.05);
+    lastT = t;
+
+    const dx = Math.cos(angle) * SPEED * dt;
+    const dy = Math.sin(angle) * SPEED * dt;
+    const nx = x + dx;
+    const ny = y + dy;
+
+    // wall collision only — overlapping one's own trail is fine
+    if (nx - RADIUS < 0 || nx + RADIUS > W || ny - RADIUS < 0 || ny + RADIUS > H){
+      x = Math.max(RADIUS, Math.min(W - RADIUS, nx));
+      y = Math.max(RADIUS, Math.min(H - RADIUS, ny));
+      points.push({ x, y, hue });
+      drawBall();
+      endGame();
+      return;
+    }
+
+    hue = (hue + dt * 70) % 360;
+    tctx.save();
+    tctx.lineCap = 'round';
+    tctx.lineJoin = 'round';
+    tctx.strokeStyle = `hsl(${hue}, 95%, 60%)`;
+    tctx.shadowColor = `hsl(${hue}, 95%, 60%)`;
+    tctx.shadowBlur = 6;
+    tctx.lineWidth = LINE_W;
+    tctx.beginPath();
+    tctx.moveTo(x, y);
+    tctx.lineTo(nx, ny);
+    tctx.stroke();
+    tctx.restore();
+
+    x = nx; y = ny;
+    points.push({ x, y, hue });
+    drawBall();
+
+    requestAnimationFrame(loop);
+  }
+
+  // ---------- input ----------
+  window.addEventListener('keydown', (e) => {
+    if (e.code !== 'Space') return;
+    e.preventDefault();
+    if (e.repeat) return;
+    ensureAudio();
+
+    if (state === 'playing'){
+      turn();
+    } else if (state === 'idle'){
+      startGame();
+    } else if (state === 'over'){
+      startHold();
+    }
+  });
+
+  window.addEventListener('keyup', (e) => {
+    if (e.code !== 'Space') return;
+    if (state === 'over'){ cancelHold(); }
+  });
+
+  wrap.addEventListener('click', () => {
+    ensureAudio();
+    if (state === 'playing'){
+      turn();
+    } else if (state === 'idle'){
+      startGame();
+    } else if (state === 'over'){
+      // quick restart for mouse/touch — skip straight to the idle screen
+      cancelHold();
+      tctx.clearRect(0,0,W,H);
+      bctx.clearRect(0,0,W,H);
+      points = [];
+      enterIdle();
+    }
+  });
+
+  window.addEventListener('resize', () => {
+    cancelFade();
+    cancelHoldLoop();
+    resizeCanvases();
+    x = W/2; y = H/2; angle = Math.random() * Math.PI * 2;
+    enterIdle();
+  });
+
+  enterIdle();
+})();
+</script>
+</body>
+</html>

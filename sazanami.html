@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>さざ波 -SAZANAMI-</title>
+<style>
+  :root{
+    --bg:#05050a;
+    --line:#1c1c28;
+    --text:#eceef5;
+    --muted:#6c6c82;
+    --accent:#7dd3fc;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color: transparent;}
+  html,body{
+    margin:0; height:100%; width:100%;
+    background:var(--bg);
+    color:var(--text);
+    font-family: -apple-system, "Hiragino Sans", "Yu Gothic", "Helvetica Neue", Arial, sans-serif;
+    overflow:hidden;
+    user-select:none;
+  }
+  .page{
+    height:100vh; width:100vw;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:12px;
+    padding:16px;
+  }
+  h1{
+    flex:0 0 auto;
+    margin:0;
+    font-size:22px;
+    font-weight:700;
+    letter-spacing:0.32em;
+    color:var(--text);
+  }
+  h1 .sub{
+    display:block;
+    margin-top:4px;
+    font-size:10px;
+    letter-spacing:0.4em;
+    color:var(--muted);
+    font-weight:400;
+  }
+  .arena-wrap{
+    position:relative;
+    flex:1 1 auto;
+    width:100%;
+    max-width:1100px;
+    max-height:900px;
+    min-width:260px;
+    min-height:260px;
+    border:2px solid #9aa0ad;
+    box-shadow: 0 0 0 1px #000, 0 0 14px rgba(154,160,173,0.25), 0 30px 60px -20px rgba(0,0,0,0.6);
+    border-radius:4px;
+    overflow:hidden;
+    background:#000;
+    cursor:pointer;
+  }
+  canvas{
+    position:absolute;
+    top:0; left:0;
+    width:100%; height:100%;
+    display:block;
+  }
+  .layer-canvas{
+    transform-origin: 50% 50%;
+    will-change: transform, opacity;
+  }
+  .idle-badge{
+    position:absolute;
+    top:14px; left:50%;
+    transform:translateX(-50%);
+    padding:6px 16px;
+    background:rgba(0,0,0,0.55);
+    border:1px solid rgba(255,255,255,0.12);
+    border-radius:999px;
+    font-size:11px;
+    letter-spacing:0.06em;
+    color:var(--text);
+    pointer-events:none;
+    transition:opacity .2s ease;
+  }
+  .idle-badge.hidden{ opacity:0; }
+  .footer-row{
+    position:relative;
+    width:100%;
+    flex:0 0 auto;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+  }
+  .hint{
+    font-size:11px;
+    letter-spacing:0.1em;
+    color:var(--muted);
+    margin:0;
+    text-align:center;
+    min-height:14px;
+  }
+  .key{
+    display:inline-block;
+    padding:1px 7px;
+    border:1px solid var(--line);
+    border-radius:3px;
+    color:var(--text);
+    font-family: ui-monospace, monospace;
+    font-size:10px;
+    margin:0 2px;
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>さざ波<span class="sub">S A Z A N A M I &nbsp;·&nbsp; spirals</span></h1>
+
+  <div class="arena-wrap" id="arenaWrap">
+    <canvas id="trailCanvas" class="layer-canvas"></canvas>
+    <canvas id="ballCanvas" class="layer-canvas"></canvas>
+    <div class="idle-badge hidden" id="idleBadge">クリック または <span class="key">SPACE</span> でスタート</div>
+  </div>
+
+  <div class="footer-row">
+    <p class="hint" id="hint"></p>
+  </div>
+</div>
+
+<script>
+(function(){
+  const trailCanvas = document.getElementById('trailCanvas');
+  const ballCanvas = document.getElementById('ballCanvas');
+  const wrap = document.getElementById('arenaWrap');
+  const idleBadge = document.getElementById('idleBadge');
+  const hint = document.getElementById('hint');
+
+  const tctx = trailCanvas.getContext('2d');
+  const bctx = ballCanvas.getContext('2d');
+
+  // --- internal resolution follows the arena's actual rendered rectangle ---
+  let W = 640, H = 640;
+  function resizeCanvases(){
+    W = wrap.clientWidth;
+    H = wrap.clientHeight;
+    const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 2), 3);
+    trailCanvas.width = W * dpr;
+    trailCanvas.height = H * dpr;
+    ballCanvas.width = W * dpr;
+    ballCanvas.height = H * dpr;
+    tctx.setTransform(dpr,0,0,dpr,0,0);
+    bctx.setTransform(dpr,0,0,dpr,0,0);
+    [tctx, bctx].forEach(ctx => {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+    });
+  }
+  resizeCanvases();
+
+  const RADIUS = 7;
+  const LINE_W = 5;
+  const IDLE_SPEED = 65;      // px / sec, slow idle drift
+  const CARRY_SPEED = 50;     // px / sec, drift of the spiral's center
+  const GROWTH_RATE = 65;     // px / sec, radius growth while winding outward
+  const SHRINK_RATE = 220;    // px / sec, radius shrink while winding back to center
+  const OMEGA = 5.2;          // rad / sec, orbital angular speed
+  const MIN_RADIUS = 2;
+  const HOLD_MS = 1000;
+  const BLOB_BASE_R = 6;
+  const BLOB_MAX_R = 46;
+
+  function hintPlay(){
+    return '<span class="key">SPACE</span> で渦の巻き方向を切り替える — 壁にぶつかるまで唐草のように渦をつなげよう';
+  }
+  const HINT_OVER = 'ぶつかった地点で停止中 — 今がスクリーンショットのチャンス。<span class="key">SPACE</span> を長押し、またはクリックでスタート画面へ';
+
+  function pickCarrierAngleRad(cx, cy){
+    const distLeft = cx, distRight = W - cx, distTop = cy, distBottom = H - cy;
+    const minDist = Math.min(distLeft, distRight, distTop, distBottom);
+    let awayDeg;
+    if (minDist === distLeft) awayDeg = 0;
+    else if (minDist === distRight) awayDeg = 180;
+    else if (minDist === distTop) awayDeg = 90;
+    else awayDeg = -90;
+    const OFFSETS_DEG = [-90, -60, -30, 0, 30, 60, 90];
+    const offset = OFFSETS_DEG[Math.floor(Math.random() * OFFSETS_DEG.length)];
+    return (awayDeg + offset) * Math.PI / 180;
+  }
+
+  let state = 'idle'; // idle | playing | over
+  let x = W/2, y = H/2, angle = Math.random() * Math.PI * 2; // idle wander state
+  let hue = Math.random() * 360;
+  let lastT = null;
+  let idleLastT = null;
+
+  // spiral state (used while playing)
+  let cx = W/2, cy = H/2;     // spiral center
+  let carrierAngle = 0;       // drift direction of the center
+  let radius = 0;
+  let theta = 0;
+  let dir = 1;                // +1 or -1, winding direction
+  let mode = 'growing';       // 'growing' | 'shrinking'
+
+  let fadeRAFId = null;
+  let holdRAFId = null;
+  let holdStart = null;
+
+  function cancelFade(){
+    if (fadeRAFId){ cancelAnimationFrame(fadeRAFId); fadeRAFId = null; }
+  }
+  function cancelHoldLoop(){
+    if (holdRAFId){ cancelAnimationFrame(holdRAFId); holdRAFId = null; }
+    holdStart = null;
+  }
+
+  function drawBall(alpha = 1, scale = 1){
+    bctx.clearRect(0,0,W,H);
+    bctx.save();
+    bctx.globalAlpha = alpha;
+    bctx.shadowColor = 'rgba(255,255,255,0.9)';
+    bctx.shadowBlur = 12 * scale;
+    bctx.fillStyle = '#ffffff';
+    bctx.beginPath();
+    bctx.arc(x, y, RADIUS * scale, 0, Math.PI*2);
+    bctx.fill();
+    bctx.restore();
+  }
+
+  // ---------- idle: ball drifts gently and randomly until the player starts ----------
+  function idleLoop(t){
+    if (state !== 'idle') return;
+    if (idleLastT === null) idleLastT = t;
+    let dt = (t - idleLastT) / 1000;
+    dt = Math.min(dt, 0.05);
+    idleLastT = t;
+
+    angle += (Math.random() - 0.5) * 1.6 * dt;
+
+    let nx = x + Math.cos(angle) * IDLE_SPEED * dt;
+    let ny = y + Math.sin(angle) * IDLE_SPEED * dt;
+
+    if (nx - RADIUS < 0 || nx + RADIUS > W){
+      angle = Math.PI - angle;
+      nx = Math.max(RADIUS, Math.min(W - RADIUS, nx));
+    }
+    if (ny - RADIUS < 0 || ny + RADIUS > H){
+      angle = -angle;
+      ny = Math.max(RADIUS, Math.min(H - RADIUS, ny));
+    }
+
+    x = nx; y = ny;
+    drawBall();
+    requestAnimationFrame(idleLoop);
+  }
+
+  function enterIdle(){
+    state = 'idle';
+    idleLastT = null;
+    hint.innerHTML = '';
+    idleBadge.classList.remove('hidden');
+    tctx.clearRect(0,0,W,H);
+    requestAnimationFrame(idleLoop);
+  }
+
+  // ---------- starting a run ----------
+  function startGame(){
+    cancelFade();
+    cancelHoldLoop();
+    state = 'playing';
+    idleBadge.classList.add('hidden');
+
+    cx = x; cy = y;
+    carrierAngle = pickCarrierAngleRad(cx, cy);
+    radius = 0;
+    theta = Math.random() * Math.PI * 2;
+    dir = Math.random() < 0.5 ? 1 : -1;
+    mode = 'growing';
+
+    hue = Math.random() * 360;
+    lastT = null;
+    tctx.clearRect(0,0,W,H);
+    bctx.clearRect(0,0,W,H);
+    hint.innerHTML = hintPlay();
+    requestAnimationFrame(loop);
+  }
+
+  function endGame(){
+    state = 'over';
+    hint.innerHTML = HINT_OVER;
+    fadeOutBall();
+  }
+
+  function fadeOutBall(){
+    cancelFade();
+    const FADE_MS = 700;
+    const startT = performance.now();
+    function step(t){
+      const p = Math.min((t - startT) / FADE_MS, 1);
+      drawBall(1 - p, 1 + p * 0.9);
+      if (p < 1){
+        fadeRAFId = requestAnimationFrame(step);
+      } else {
+        bctx.clearRect(0,0,W,H);
+        fadeRAFId = null;
+      }
+    }
+    fadeRAFId = requestAnimationFrame(step);
+  }
+
+  // holding space on the "over" screen: a colorful blob inflates right where
+  // the ball came to rest, like a balloon — then it pops and we go to idle
+  function drawHoldBlob(p){
+    bctx.clearRect(0,0,W,H);
+    const r = BLOB_BASE_R + (p * p) * (BLOB_MAX_R - BLOB_BASE_R);
+    const hue2 = (p * 360) % 360;
+    bctx.save();
+    bctx.fillStyle = `hsl(${hue2}, 90%, 60%)`;
+    bctx.shadowColor = `hsl(${hue2}, 90%, 65%)`;
+    bctx.shadowBlur = 18;
+    bctx.beginPath();
+    bctx.arc(x, y, r, 0, Math.PI * 2);
+    bctx.fill();
+    bctx.restore();
+  }
+
+  function startHold(){
+    if (holdStart !== null) return;
+    holdStart = performance.now();
+    function step(t){
+      if (holdStart === null) return;
+      const p = Math.min((t - holdStart) / HOLD_MS, 1);
+      drawHoldBlob(p);
+      if (p >= 1){
+        holdRAFId = null;
+        holdStart = null;
+        triggerBurst();
+        return;
+      }
+      holdRAFId = requestAnimationFrame(step);
+    }
+    holdRAFId = requestAnimationFrame(step);
+  }
+
+  function cancelHold(){
+    const wasHolding = holdStart !== null;
+    cancelHoldLoop();
+    if (wasHolding){
+      bctx.clearRect(0,0,W,H);
+    }
+  }
+
+  function triggerBurst(){
+    const BURST_MS = 350;
+    [trailCanvas, ballCanvas].forEach(cv => {
+      cv.style.transition = `transform ${BURST_MS}ms ease-out, opacity ${BURST_MS}ms ease-out`;
+    });
+    requestAnimationFrame(() => {
+      [trailCanvas, ballCanvas].forEach(cv => {
+        cv.style.transform = 'scale(1.18)';
+        cv.style.opacity = '0';
+      });
+    });
+    setTimeout(() => {
+      [trailCanvas, ballCanvas].forEach(cv => {
+        cv.style.transition = '';
+        cv.style.transform = 'scale(1)';
+        cv.style.opacity = '1';
+      });
+      tctx.clearRect(0,0,W,H);
+      bctx.clearRect(0,0,W,H);
+      enterIdle();
+    }, BURST_MS + 30);
+  }
+
+  // ---------- main gameplay loop: the ball orbits a slowly drifting center.
+  // It winds outward; pressing SPACE makes it wind back to the center quickly,
+  // then a new spiral begins from there, curling the opposite way ----------
+  function loop(t){
+    if (state !== 'playing') return;
+    if (lastT === null){ lastT = t; }
+    let dt = (t - lastT) / 1000;
+    dt = Math.min(dt, 0.05);
+    lastT = t;
+
+    // drift the spiral's center, gently bouncing off the frame
+    cx += Math.cos(carrierAngle) * CARRY_SPEED * dt;
+    cy += Math.sin(carrierAngle) * CARRY_SPEED * dt;
+    const margin = 24;
+    if (cx < margin || cx > W - margin) carrierAngle = Math.PI - carrierAngle;
+    if (cy < margin || cy > H - margin) carrierAngle = -carrierAngle;
+    cx = Math.max(margin, Math.min(W - margin, cx));
+    cy = Math.max(margin, Math.min(H - margin, cy));
+
+    // wind the radius in or out depending on the current mode
+    if (mode === 'growing'){
+      radius += GROWTH_RATE * dt;
+    } else {
+      radius -= SHRINK_RATE * dt;
+      if (radius <= MIN_RADIUS){
+        radius = 0;
+        dir = -dir;
+        mode = 'growing';
+      }
+    }
+    theta += dir * OMEGA * dt;
+
+    const nx = cx + Math.cos(theta) * radius;
+    const ny = cy + Math.sin(theta) * radius;
+
+    if (nx - RADIUS < 0 || nx + RADIUS > W || ny - RADIUS < 0 || ny + RADIUS > H){
+      x = Math.max(RADIUS, Math.min(W - RADIUS, nx));
+      y = Math.max(RADIUS, Math.min(H - RADIUS, ny));
+      drawBall();
+      endGame();
+      return;
+    }
+
+    hue = (hue + dt * 70) % 360;
+    tctx.save();
+    tctx.lineCap = 'round';
+    tctx.lineJoin = 'round';
+    tctx.strokeStyle = `hsl(${hue}, 95%, 60%)`;
+    tctx.shadowColor = `hsl(${hue}, 95%, 60%)`;
+    tctx.shadowBlur = 6;
+    tctx.lineWidth = LINE_W;
+    tctx.beginPath();
+    tctx.moveTo(x, y);
+    tctx.lineTo(nx, ny);
+    tctx.stroke();
+    tctx.restore();
+
+    x = nx; y = ny;
+    drawBall();
+
+    requestAnimationFrame(loop);
+  }
+
+  // ---------- input ----------
+  window.addEventListener('keydown', (e) => {
+    if (e.code !== 'Space') return;
+    e.preventDefault();
+    if (e.repeat) return;
+
+    if (state === 'idle'){
+      startGame();
+    } else if (state === 'playing'){
+      if (mode === 'growing'){ mode = 'shrinking'; }
+    } else if (state === 'over'){
+      startHold();
+    }
+  });
+
+  window.addEventListener('keyup', (e) => {
+    if (e.code !== 'Space') return;
+    if (state === 'over'){ cancelHold(); }
+  });
+
+  wrap.addEventListener('click', () => {
+    if (state === 'idle'){
+      startGame();
+    } else if (state === 'playing'){
+      if (mode === 'growing'){ mode = 'shrinking'; }
+    } else if (state === 'over'){
+      cancelHold();
+      tctx.clearRect(0,0,W,H);
+      bctx.clearRect(0,0,W,H);
+      enterIdle();
+    }
+  });
+
+  window.addEventListener('resize', () => {
+    cancelFade();
+    cancelHoldLoop();
+    resizeCanvases();
+    x = W/2; y = H/2; angle = Math.random() * Math.PI * 2;
+    enterIdle();
+  });
+
+  enterIdle();
+})();
+</script>
+</body>
+</html>
